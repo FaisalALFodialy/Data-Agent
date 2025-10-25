@@ -14,6 +14,13 @@ from typing import List, Dict, Any
 # Supported file types for upload
 UPLOAD_FILE_TYPES: List[str] = ['csv']
 
+# Supported database backends for direct table loading
+SUPPORTED_DATABASES: Dict[str, str] = {
+    'PostgreSQL': 'postgresql+psycopg2',
+    'MySQL': 'mysql+pymysql',
+    'SQLite': 'sqlite'
+}
+
 # Maximum file size (200MB)
 MAX_FILE_SIZE: int = 200 * 1024 * 1024
 

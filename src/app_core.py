@@ -44,6 +44,14 @@ def initialize_session_state() -> None:
         'operation_history': [],
         'auto_save_enabled': True,
         'advanced_mode': False,
+        'data_source': 'file',
+        'data_source_label': None,
+        'db_connection_params': {},
+        'db_engine': None,
+        'db_tables': [],
+        'db_connection_error': None,
+        'db_selected_table': None,
+        'db_schema': None,
         # Tab state tracking
         'active_main_tab': 0,  # Track main tab (Analysis=0, Cleaning=1, Visualizations=2, Export=3)
         'active_cleaning_subtab': 0  # Track cleaning sub-tab (Missing Values=0, Outliers=1, etc.)
@@ -141,16 +149,41 @@ def setup_page_config() -> None:
     st.markdown(
         '<div style="text-align: center; color: #666; margin-bottom: 2rem;">'
         'v2.0.0 | Advanced Analytics'
-        '</div>', 
+        '</div>',
         unsafe_allow_html=True
     )
+
+
+def set_session_state_with_dataframe(
+    df: pd.DataFrame,
+    source_label: str,
+    *,
+    source_type: str = "file",
+    uploaded_file=None
+) -> None:
+    """Persist a dataframe in session state regardless of origin."""
+
+    st.session_state.original_df = df.copy()
+    st.session_state.current_df = df.copy()
+    st.session_state.analysis_results = None
+    st.session_state.usability_score = None
+    st.session_state.cleaning_pipeline = []
+    st.session_state.operation_history = []
+    st.session_state.cleaning_history = []
+    st.session_state.uploaded_file_name = source_label
+    st.session_state.data_source = source_type
+    st.session_state.data_source_label = source_label
+    if source_type == "file":
+        st.session_state.uploaded_file = uploaded_file
+    else:
+        st.session_state.uploaded_file = None
 
 
 def handle_file_upload(uploaded_file) -> Optional[pd.DataFrame]:
     """Enhanced file upload handling with comprehensive validation and error recovery."""
     if uploaded_file is None:
         return None
-        
+
     try:
         # File size validation
         if uploaded_file.size > MAX_FILE_SIZE:
@@ -198,21 +231,17 @@ def handle_file_upload(uploaded_file) -> Optional[pd.DataFrame]:
             return None
 
         # Store in session state - only reset if it's a new file
-        is_new_file = (st.session_state.original_df is None or 
+        is_new_file = (st.session_state.original_df is None or
                       uploaded_file != st.session_state.uploaded_file or
                       st.session_state.get('uploaded_file_name') != uploaded_file.name)
-        
+
         if is_new_file:
-            st.session_state.original_df = df.copy()
-            st.session_state.uploaded_file = uploaded_file
-            st.session_state.uploaded_file_name = uploaded_file.name
-            st.session_state.current_df = df.copy()
-            
-            # Only clear pipeline and history for truly new files
-            st.session_state.analysis_results = None
-            st.session_state.usability_score = None
-            st.session_state.cleaning_pipeline = []
-            st.session_state.operation_history = []
+            set_session_state_with_dataframe(
+                df,
+                uploaded_file.name,
+                source_type="file",
+                uploaded_file=uploaded_file
+            )
         else:
             # Same file re-uploaded - preserve current dataframe if it exists
             if st.session_state.current_df is not None:

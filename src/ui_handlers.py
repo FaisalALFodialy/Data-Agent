@@ -34,7 +34,10 @@ from .utils import (
     safe_dataframe,
     get_current_dataframe,
     validate_session_state,
-    ensure_session_state_integrity
+    ensure_session_state_integrity,
+    create_database_engine,
+    list_database_tables,
+    load_table_from_database
 )
 from .ui_components import (
     render_cleaning_recommendations,
@@ -50,12 +53,13 @@ from .ui_components import (
     render_complete_package_export
 )
 from .config import (
-    UPLOAD_FILE_TYPES, 
+    UPLOAD_FILE_TYPES,
     MAX_FILE_SIZE,
     MISSING_VALUE_THRESHOLD,
-    OUTLIER_IQR_MULTIPLIER
+    OUTLIER_IQR_MULTIPLIER,
+    SUPPORTED_DATABASES
 )
-from .app_core import reset_application_state, load_sample_data
+from .app_core import reset_application_state, load_sample_data, set_session_state_with_dataframe
 
 # Configure logging
 logger = logging.getLogger(__name__)
@@ -137,25 +141,161 @@ def render_sidebar() -> Dict[str, Any]:
     except:
         pass  # Image file not found, continue without logo
     
-    st.sidebar.header("📁 File Upload")
-    
-    # File upload with enhanced validation
-    uploaded_file = st.sidebar.file_uploader(
-        "Choose a CSV file",
-        type=UPLOAD_FILE_TYPES,
-        help=f"Maximum file size: {format_bytes(MAX_FILE_SIZE)}\n\nSupported formats: {', '.join(UPLOAD_FILE_TYPES)}",
-        key="sidebar_file_uploader"
+    st.sidebar.header("📁 Data Source")
+
+    data_source_options = ["Upload CSV", "Database Table"]
+    default_source = 0 if st.session_state.get('data_source', 'file') != 'database' else 1
+    data_source_choice = st.sidebar.radio(
+        "Select source",
+        options=data_source_options,
+        index=default_source,
+        key="sidebar_data_source_choice"
     )
-    
-    # Upload tips
-    with st.sidebar.expander("Upload Tips"):
-        st.markdown("""
-        **For best results:**
-        - Use UTF-8 encoding
-        - Include column headers
-        - Avoid special characters in filenames
-        - Ensure consistent data types per column
-        """)
+
+    uploaded_file = None
+
+    if data_source_choice == "Upload CSV":
+        st.session_state.data_source = "file"
+        st.sidebar.subheader("File Upload")
+
+        uploaded_file = st.sidebar.file_uploader(
+            "Choose a CSV file",
+            type=UPLOAD_FILE_TYPES,
+            help=f"Maximum file size: {format_bytes(MAX_FILE_SIZE)}\n\nSupported formats: {', '.join(UPLOAD_FILE_TYPES)}",
+            key="sidebar_file_uploader"
+        )
+
+        # Upload tips
+        with st.sidebar.expander("Upload Tips"):
+            st.markdown("""
+            **For best results:**
+            - Use UTF-8 encoding
+            - Include column headers
+            - Avoid special characters in filenames
+            - Ensure consistent data types per column
+            """)
+    else:
+        st.session_state.data_source = "database"
+        st.sidebar.subheader("Database Connection")
+
+        db_types = list(SUPPORTED_DATABASES.keys())
+        stored_params = st.session_state.get('db_connection_params', {})
+        default_type = stored_params.get('type', db_types[0])
+        default_type_index = db_types.index(default_type) if default_type in db_types else 0
+
+        db_type = st.sidebar.selectbox(
+            "Database Type",
+            options=db_types,
+            index=default_type_index,
+            key="sidebar_db_type"
+        )
+
+        host = st.sidebar.text_input(
+            "Host",
+            value=stored_params.get('host', 'localhost'),
+            key="sidebar_db_host"
+        )
+        port = st.sidebar.text_input(
+            "Port",
+            value=stored_params.get('port', ''),
+            key="sidebar_db_port"
+        )
+
+        database_label = "Database" if db_type != "SQLite" else "Database Path"
+        database = st.sidebar.text_input(
+            database_label,
+            value=stored_params.get('database', ''),
+            key="sidebar_db_database"
+        )
+        username = st.sidebar.text_input(
+            "Username",
+            value=stored_params.get('username', ''),
+            key="sidebar_db_username"
+        )
+        password = st.sidebar.text_input(
+            "Password",
+            value=stored_params.get('password', ''),
+            type="password",
+            key="sidebar_db_password"
+        )
+        schema = st.sidebar.text_input(
+            "Schema (optional)",
+            value=stored_params.get('schema', st.session_state.get('db_schema', '') or ''),
+            key="sidebar_db_schema"
+        )
+
+        st.session_state.db_connection_params = {
+            'type': db_type,
+            'host': host,
+            'port': port,
+            'database': database,
+            'username': username,
+            'password': password,
+            'schema': schema
+        }
+
+        if schema:
+            st.session_state.db_schema = schema
+
+        connect_clicked = st.sidebar.button("Connect", key="sidebar_db_connect")
+
+        if connect_clicked:
+            engine, error = create_database_engine(st.session_state.db_connection_params)
+
+            if error:
+                st.session_state.db_engine = None
+                st.session_state.db_tables = []
+                st.session_state.db_connection_error = error
+                st.sidebar.error(error)
+            else:
+                st.session_state.db_engine = engine
+                st.session_state.db_connection_error = None
+
+                tables, table_error = list_database_tables(engine, schema=schema or None)
+                if table_error:
+                    st.session_state.db_tables = []
+                    st.sidebar.error(table_error)
+                else:
+                    st.session_state.db_tables = tables
+                    if tables:
+                        st.sidebar.success(f"Connected to {db_type}. Found {len(tables)} tables.")
+                    else:
+                        st.sidebar.warning("Connection successful but no tables found.")
+
+        if st.session_state.get('db_connection_error'):
+            st.sidebar.error(st.session_state.db_connection_error)
+
+        tables_available = st.session_state.get('db_tables', [])
+        if tables_available:
+            selected_table = st.sidebar.selectbox(
+                "Choose a table",
+                options=tables_available,
+                index=tables_available.index(st.session_state.get('db_selected_table'))
+                if st.session_state.get('db_selected_table') in tables_available else 0,
+                key="sidebar_db_table_select"
+            )
+
+            load_clicked = st.sidebar.button("Load Table", key="sidebar_db_load_table")
+            if load_clicked:
+                engine = st.session_state.get('db_engine')
+                if engine is None:
+                    st.sidebar.error("No active database connection.")
+                else:
+                    with st.spinner(f"Loading {selected_table} from {db_type}..."):
+                        df, error = load_table_from_database(engine, selected_table, schema=schema or None)
+
+                    if error:
+                        st.sidebar.error(f"Failed to load table: {error}")
+                    elif df is None or df.empty:
+                        st.sidebar.warning("Table is empty or could not be read.")
+                    else:
+                        set_session_state_with_dataframe(
+                            df,
+                            f"{selected_table} ({db_type})",
+                            source_type="database"
+                        )
+                        st.session_state.db_selected_table = selected_table
+                        st.sidebar.success(f"Loaded table '{selected_table}' successfully.")
     
     st.sidebar.markdown("---")
 
@@ -266,6 +406,8 @@ def render_sidebar() -> Dict[str, Any]:
 
     return {
         'uploaded_file': uploaded_file,
+        'data_source': st.session_state.get('data_source'),
+        'selected_table': st.session_state.get('db_selected_table'),
         'advanced_mode': advanced_mode,
         'auto_analyze': auto_analyze,
         'max_missing_threshold': max_missing_threshold / 100,

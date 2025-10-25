@@ -34,6 +34,11 @@ requests>=2.31.0  # For potential web data sources
 python-dateutil>=2.8.2  # Enhanced date parsing
 pytz>=2023.3  # Timezone handling
 
+# Database connectivity
+SQLAlchemy>=2.0.0
+psycopg2-binary>=2.9.0
+PyMySQL>=1.1.0
+
 # Performance and Memory optimization
 numba>=0.57.1  # JIT compilation for performance
 memory-profiler>=0.61.0  # Memory usage monitoring

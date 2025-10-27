@@ -41,7 +41,8 @@ from .utils import (
     get_current_dataframe,
     update_current_dataframe,
     validate_session_state,
-    ensure_session_state_integrity
+    ensure_session_state_integrity,
+    safe_nunique
 )
 from .config import (
     MISSING_NUMERIC_METHODS,
@@ -305,7 +306,7 @@ def render_cardinality_visualizations() -> None:
         return
     
     # Calculate cardinality for each column
-    cardinality_data = {col: df[col].nunique() for col in df.columns}
+    cardinality_data = {col: safe_nunique(df[col]) for col in df.columns}
     
     try:
         fig = plot_cardinality_bar(cardinality_data)
@@ -383,8 +384,8 @@ def render_comparison_visualizations() -> None:
                                 delta=f"{curr_mean - orig_mean:.2f}"
                             )
                         else:
-                            orig_unique = int(original_df[selected_col].nunique())
-                            curr_unique = int(df[selected_col].nunique())
+                            orig_unique = safe_nunique(original_df[selected_col])
+                            curr_unique = safe_nunique(df[selected_col])
                             st.metric(
                                 "Unique Values",
                                 curr_unique,

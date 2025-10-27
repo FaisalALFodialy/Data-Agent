@@ -2,6 +2,8 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from .utils import safe_nunique
+
 @dataclass
 class DataAnalyzer:
     df: pd.DataFrame
@@ -79,13 +81,18 @@ class DataAnalyzer:
         return pd.Series(is_dt)
 
     def calculate_cardinality(self) -> pd.DataFrame:
-        nunique = self.df.nunique(dropna=True)
+        rows = len(self.df)
+        cardinality_rows = []
+
+        for column in self.df.columns:
+            unique_count = safe_nunique(self.df[column])
+            ratio = round(unique_count / rows, 4) if rows else 0.0
+            cardinality_rows.append((column, unique_count, ratio))
+
         return (
-            pd.DataFrame({
-                "column": nunique.index,
-                "unique_values": nunique.values,
-                "unique_ratio": (nunique / max(len(self.df),1)).round(4)
-            }).sort_values("unique_values", ascending=False).reset_index(drop=True)
+            pd.DataFrame(cardinality_rows, columns=["column", "unique_values", "unique_ratio"])
+            .sort_values("unique_values", ascending=False)
+            .reset_index(drop=True)
         )
 
     def detect_outliers_iqr(self) -> pd.DataFrame:
@@ -173,7 +180,7 @@ class DataAnalyzer:
             dtype = str(s.dtype)
             nulls = int(s.isna().sum())
             null_pct = round(nulls / max(n, 1) * 100, 4) if n else 0.0
-            unique = int(s.nunique(dropna=True))
+            unique = safe_nunique(s)
 
             # make example values a STRING (not list) to keep Arrow happy
             ex_vals = s.dropna().head(3).tolist()

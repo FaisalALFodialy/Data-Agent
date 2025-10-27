@@ -3,12 +3,142 @@ import io, csv
 import pandas as pd
 import json
 import os
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional, Tuple
 import re
+from urllib.parse import quote_plus
+
+try:  # Optional dependency for database support
+    from sqlalchemy import create_engine, inspect
+    from sqlalchemy.exc import SQLAlchemyError
+except ModuleNotFoundError:  # pragma: no cover - handled at runtime when SQLAlchemy missing
+    create_engine = None  # type: ignore[assignment]
+    inspect = None  # type: ignore[assignment]
+
+    class SQLAlchemyError(Exception):
+        """Fallback exception so callers can catch missing SQLAlchemy errors uniformly."""
+
 
 from .config import (
-    VALIDATION_RULES
+    VALIDATION_RULES,
+    SUPPORTED_DATABASES
 )
+
+
+def _normalize_unhashable(value):
+    """Convert unhashable container types into hashable equivalents."""
+
+    if isinstance(value, dict):
+        return tuple(sorted((k, _normalize_unhashable(v)) for k, v in value.items()))
+
+    if isinstance(value, (list, tuple)):
+        return tuple(_normalize_unhashable(v) for v in value)
+
+    if isinstance(value, set):
+        return tuple(sorted(_normalize_unhashable(v) for v in value))
+
+    if hasattr(value, "tolist"):
+        try:
+            return tuple(_normalize_unhashable(v) for v in value.tolist())
+        except Exception:  # noqa: BLE001
+            return str(value)
+
+    return value
+
+
+def safe_nunique(series: pd.Series, dropna: bool = True) -> int:
+    """Return the number of unique values, tolerating unhashable entries."""
+
+    try:
+        return int(series.nunique(dropna=dropna))
+    except TypeError:
+        data = series.dropna() if dropna else series
+        normalized = data.map(_normalize_unhashable)
+        return int(normalized.nunique(dropna=dropna))
+    except Exception:  # noqa: BLE001
+        data = series.dropna() if dropna else series
+        return int(data.astype(str).nunique(dropna=dropna))
+
+
+def create_database_engine(config: Dict[str, Any]):
+    """Create a SQLAlchemy engine from sidebar configuration."""
+
+    if create_engine is None:
+        return None, "SQLAlchemy is not installed. Please install database dependencies to enable this feature."
+
+    db_type = config.get("type")
+    if db_type not in SUPPORTED_DATABASES:
+        return None, f"Unsupported database type: {db_type}"
+
+    dialect = SUPPORTED_DATABASES[db_type]
+
+    try:
+        if dialect == "sqlite":
+            database = config.get("database", "").strip()
+            if not database:
+                return None, "Database file/path is required for SQLite"
+            engine = create_engine(f"sqlite:///{database}")
+            return engine, None
+
+        username = config.get("username", "") or ""
+        password = config.get("password", "") or ""
+        host = (config.get("host") or "localhost").strip() or "localhost"
+        port = str(config.get("port") or "").strip()
+        database = (config.get("database") or "").strip()
+
+        if not database:
+            return None, "Database name is required"
+
+        auth_part = ""
+        if username:
+            encoded_user = quote_plus(username)
+            if password:
+                auth_part = f"{encoded_user}:{quote_plus(password)}@"
+            else:
+                auth_part = f"{encoded_user}@"
+
+        port_part = f":{port}" if port else ""
+
+        url = f"{dialect}://{auth_part}{host}{port_part}/{database}"
+        engine = create_engine(url)
+        return engine, None
+    except ModuleNotFoundError as exc:
+        return None, f"Missing database driver: {exc}"
+    except SQLAlchemyError as exc:
+        return None, str(exc)
+
+
+def list_database_tables(engine, schema: Optional[str] = None) -> Tuple[List[str], Optional[str]]:
+    """Return available tables for a SQLAlchemy engine."""
+
+    if inspect is None:
+        return [], "SQLAlchemy inspection utilities are unavailable."
+
+    try:
+        inspector = inspect(engine)
+        tables = inspector.get_table_names(schema=schema or None)
+        return tables, None
+    except SQLAlchemyError as exc:
+        return [], str(exc)
+
+
+def load_table_from_database(engine, table_name: str, schema: Optional[str] = None):
+    """Load a table from the connected database into a dataframe."""
+
+    if create_engine is None:
+        return None, "SQLAlchemy is not installed."
+
+    try:
+        df = pd.read_sql_table(table_name, con=engine, schema=schema or None)
+        return df, None
+    except ValueError:
+        query = f"SELECT * FROM {table_name}"
+        try:
+            df = pd.read_sql_query(query, con=engine)
+            return df, None
+        except Exception as exc:  # noqa: BLE001
+            return None, str(exc)
+    except SQLAlchemyError as exc:
+        return None, str(exc)
 
 #CSV loader 
 def load_csv_file(uploaded_file) -> pd.DataFrame | None:
@@ -147,7 +277,7 @@ def calculate_memory_usage(df: pd.DataFrame) -> dict:
                 optimization_potential += df[col].memory_usage(deep=True) * 0.75   # int16 vs int64
         elif df[col].dtype == 'object':
             # Could potentially use categorical
-            if df[col].nunique() / len(df) < 0.05:  # Low cardinality
+            if len(df) > 0 and safe_nunique(df[col]) / len(df) < 0.05:  # Low cardinality
                 optimization_potential += df[col].memory_usage(deep=True) * 0.5
     
     return {

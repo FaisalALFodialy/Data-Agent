@@ -21,6 +21,7 @@ from .config import (
     OUTLIER_ZSCORE_THRESHOLD,
     DTYPE_OPTIMIZATION_OPTIONS
 )
+from .utils import safe_nunique
 
 warnings.filterwarnings('ignore', category=RuntimeWarning)
 
@@ -504,7 +505,7 @@ def optimize_dtypes(df: pd.DataFrame) -> pd.DataFrame:
                     pass
             
             # Check for categorical optimization (low cardinality)
-            unique_count = col_data.nunique()
+            unique_count = safe_nunique(col_data)
             total_count = len(col_data)
             cardinality_ratio = unique_count / total_count if total_count > 0 else 0
             
